@@ -40,6 +40,10 @@
   --s1:#7398FF; --s2:#FF8A4C; --s3:#35C79B; --s4:#E07BDB; --s5:#E6B640; color-scheme:dark}
 
 html,body{background:var(--bg);color:var(--ink)}
+/* iPhone home-screen app with a see-through status bar: iOS makes the page shorter than the screen by the
+   status bar's height, leaving an unpainted strip under the tab bar on short pages. Make the page at least
+   that much taller so it always reaches the bottom edge. */
+html{min-height:calc(100% + env(safe-area-inset-top,0px))}
 body{margin:0;padding-top:env(safe-area-inset-top,0px);font-family:var(--body);font-size:15px;line-height:1.45;-webkit-tap-highlight-color:transparent;
   -webkit-text-size-adjust:100%;overscroll-behavior-y:none}
 [hidden]{display:none!important}
@@ -141,6 +145,15 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .cats button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .cat{color:var(--accent);font-weight:600}
 .setno.er{font-size:14px;letter-spacing:.06em;color:var(--accent)}
+/* single-side exercises: one weight, then left and right reps side by side */
+.sets.sided{grid-template-columns:34px minmax(0,1fr) minmax(0,1.25fr) 36px}
+.lr{display:grid;grid-template-columns:1fr 1fr;gap:6px;min-width:0}
+.lr label{position:relative;display:block;min-width:0}
+.lr label span{position:absolute;left:7px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:var(--accent);pointer-events:none}
+.sets .lr input{padding:0 4px 0 18px}
+.seg.sides{grid-template-columns:repeat(2,1fr)}
+.seg.sides button{padding:6px 2px}
+.legend i.dash{background:none!important;border:2px dashed currentColor;border-radius:50%;width:10px;height:10px}
 .counter{display:grid;grid-template-columns:40px 1fr 40px;align-items:center;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);overflow:hidden;min-width:0}
 .counter button{height:100%;font-size:22px;font-weight:600;color:var(--ink)}
 .counter button.inc{background:var(--accent);color:var(--accent-ink)}
@@ -148,10 +161,15 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .last .er-line{display:block;margin-top:2px}
 
 /* exercise picker sheet */
-.scrim{position:fixed;inset:0;z-index:20;background:rgba(10,14,20,.45);display:flex;align-items:flex-end;justify-content:center}
-.sheet{background:var(--bg);width:100%;max-width:640px;max-height:88%;border-radius:18px 18px 0 0;display:flex;flex-direction:column;
+/* Full-screen panel pinned to the top: search box first, results right under it. Script sizes it to the
+   space above the on-screen keyboard (see fitSheet), so results never sit behind the keyboard. */
+.scrim{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;align-items:flex-start;justify-content:center}
+.sheet{background:var(--bg);width:100%;max-width:640px;height:100%;display:flex;flex-direction:column;
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
-  padding-block:14px calc(14px + env(safe-area-inset-bottom,0px))}
+  padding-block:calc(10px + env(safe-area-inset-top,0px)) 8px}
+.sheet .scroll{flex:1;min-height:0;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+.sheet .scroll > *{flex-shrink:0}   /* lists keep their full height; the panel scrolls instead */
+html.sheet-open,html.sheet-open body{overflow:hidden}
 .sheet-h{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .sheet-h h2{flex:1;margin:0;font-family:var(--display);font-size:24px;text-transform:uppercase;letter-spacing:.02em}
 .search{height:46px;width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:0 14px;font-size:16px}
@@ -223,7 +241,7 @@ const ui = { view: "home", dayId: null, ex: null, ptab: "weight", wsel: null, ba
 let unit = "lb";
 try { unit = localStorage.getItem("liftlog.unit") || "lb"; } catch (e) {}
 
-const APP_VERSION = 6;   // keep in step with VERSION in sw.js
+const APP_VERSION = 10;   // keep in step with VERSION in sw.js
 const STARTER = ["Back Squat","Bench Press","Deadlift","Overhead Press","Barbell Row","Pull-up","Chin-up","Romanian Deadlift",
   "Incline Dumbbell Press","Dumbbell Shoulder Press","Lat Pulldown","Seated Cable Row","Leg Press","Bulgarian Split Squat",
   "Hip Thrust","Leg Curl","Leg Extension","Calf Raise","Bicep Curl","Hammer Curl","Tricep Pushdown","Skull Crusher",
@@ -249,16 +267,20 @@ const rel = id => {
 const n = v => (v === null || v === undefined || v === "" || isNaN(v)) ? null : Number(v);
 const fw = v => v == null ? "–" : (Math.round(v * 10) / 10).toLocaleString();
 const uid = () => Math.random().toString(36).slice(2, 10);
-const validSets = sets => (sets || []).filter(s => n(s.reps) > 0);
+/* a single-side set has side:true and repsL / repsR instead of reps */
+const sided = s => !!(s && s.side);
+const repsOf = s => sided(s) ? Math.max(n(s.repsL) || 0, n(s.repsR) || 0) : n(s.reps);   // its best side
+const repsTxt = s => sided(s) ? `${n(s.repsL) ?? "–"}L/${n(s.repsR) ?? "–"}R` : String(s.reps);
+const validSets = sets => (sets || []).filter(s => repsOf(s) > 0);
 /* each set carries its own unit ("lb" | "kg"); the header switch is the display unit for charts and stats */
 const LB_PER_KG = 2.20462;
 const unitOf = s => s && (s.unit === "kg" || s.unit === "lb") ? s.unit : unit;
 const toDisp = s => { const w = n(s.weight); if (w == null) return null; const u = unitOf(s); return u === unit ? w : u === "kg" ? w * LB_PER_KG : w / LB_PER_KG; };
-const setsText = sets => validSets(sets).map(s => n(s.weight) != null ? `${fw(s.weight)}${unitOf(s) !== unit ? " " + unitOf(s) : ""}×${s.reps}` : `${s.reps} reps`).join(" · ");
+const setsText = sets => validSets(sets).map(s => n(s.weight) != null ? `${fw(s.weight)}${unitOf(s) !== unit ? " " + unitOf(s) : ""}×${repsTxt(s)}` : `${repsTxt(s)} reps`).join(" · ");
 const typeOf = s => s && s.type === "er" ? "er" : "reg";
 const ofType = (sets, t) => (sets || []).filter(s => typeOf(s) === t);
 const TYPES = { reg: "Regular", er: "ER" };
-const CATEGORIES = ["Push Day", "Pull Day", "Legs & Core Day", "Arm Day", "Cardio"];
+const CATEGORIES = ["Push Day", "Pull Day", "Legs & Core Day", "Arm Day", "Cardio", "Other"];
 function summary(sets) {          // "3 sets · 150×8 · 150×8 · 155×6 · ER 100×22"
   const r = validSets(ofType(sets, "reg")), e = validSets(ofType(sets, "er")), out = [];
   if (r.length) out.push(`${r.length} set${r.length===1?"":"s"} · ${setsText(r)}`);
@@ -285,6 +307,17 @@ function historyOf(name, beforeId, type) {
   return out;
 }
 const lastTime = (name, beforeId, type) => historyOf(name, beforeId, type)[0] || null;
+// was this exercise done one side at a time last time? (new workouts start the same way)
+function lastSide(name, beforeId) {
+  const k = key(name);
+  for (const id of sortedIds()) {
+    if (beforeId && id >= beforeId) continue;
+    const ex = (days[id].exercises || []).find(e => key(e.name) === k);
+    if (ex) return !!(ex.side || (ex.sets || []).some(sided));
+  }
+  return false;
+}
+const blankSet = (ex, extra) => ex.side ? { ...extra, side: true, repsL: null, repsR: null } : { ...extra, reps: null };
 
 function allExercises() {      // [{name, last}] most recent first
   const seen = new Map();
@@ -299,7 +332,7 @@ function metricsFor(sets) {
   const v = validSets(sets);
   let top = null, best = 0, vol = 0, reps = 0;
   for (const s of v) {
-    const w = toDisp(s) ?? 0, r = n(s.reps);
+    const w = toDisp(s) ?? 0, r = repsOf(s);
     if (top == null || w > top) top = w;
     best = Math.max(best, e1rm(w, r)); vol += w * r; reps = Math.max(reps, r);
   }
@@ -426,14 +459,20 @@ function viewDay() {
       ${ui.armed === "ex"+ex.id ? `<div class="note">Tap the red button again to remove ${esc(ex.name)} from this workout.</div>` : ""}
       ${last ? `<div class="last"><span class="lt">Last time · ${esc(rel(last.date))}</span>${lastReg.length ? `<b class="num">${lastReg.length} set${lastReg.length===1?"":"s"}</b> · <span class="num">${esc(setsText(lastReg))}</span>` : ""}${lastEr.length ? `<span class="${lastReg.length ? "er-line" : ""}"><b>ER</b> · <span class="num">${esc(setsText(lastEr))}</span></span>` : ""}</div>`
              : `<div class="last first">First time logging this exercise.</div>`}
-      <div class="sets"><span class="hd">Set</span><span class="hd">Weight</span><span class="hd">Reps</span><span></span>`;
+      <div class="seg sides" role="group" aria-label="Sides">${[["0", "Both sides"], ["1", "Single side · L / R"]].map(([v, t]) => { const c = ex.sets.filter(s => sided(s) === (v === "1")).length; return `<button data-action="side" data-i="${i}" data-v="${v}" aria-pressed="${!!ex.side === (v === "1")}">${t}${c ? ` · ${c}` : ""}</button>`; }).join("")}</div>
+      <div class="sets ${ex.side ? "sided" : ""}"><span class="hd">Set</span><span class="hd">Weight</span><span class="hd">${ex.side ? "Reps L · R" : "Reps"}</span><span></span>`;
+    // the two tabs hold separate sets: show only this tab's, numbered on their own
+    const mode = !!ex.side, same = s => sided(s) === mode;
+    const pReg = lastReg.filter(same), pEr = lastEr.filter(same);
     let ri = 0, ei = 0;
     ex.sets.forEach((s, j) => {
-      const er = typeOf(s) === "er", ls = er ? lastEr[ei] : lastReg[ri], label = er ? "ER" : String(ri + 1);
+      if (!same(s)) return;
+      const er = typeOf(s) === "er", ls = er ? pEr[ei] : pReg[ri], label = er ? "ER" : String(ri + 1);
       if (er) ei++; else ri++;
       h += `<span class="setno ${er ? "er" : ""}">${label}</span>
         <div class="wbox"><input id="w-${ex.id}-${j}" inputmode="decimal" enterkeyhint="next" autocomplete="off" data-f="weight" data-i="${i}" data-j="${j}" aria-label="${er ? "ER set" : "Set " + label} weight in ${unitOf(s) === "kg" ? "kilograms" : "pounds"}" value="${s.weight ?? ""}" placeholder="${ls && n(ls.weight)!=null ? fw(ls.weight) : "0"}"><button class="ubtn" data-action="set-unit" data-i="${i}" data-j="${j}" aria-label="Switch ${er ? "ER set" : "set " + label} to ${unitOf(s) === "kg" ? "pounds" : "kilograms"}">${unitOf(s)}</button></div>
-        <input id="r-${ex.id}-${j}" inputmode="numeric" enterkeyhint="done" autocomplete="off" data-f="reps" data-i="${i}" data-j="${j}" aria-label="${er ? "ER set" : "Set " + label} reps" value="${s.reps ?? ""}" placeholder="${ls ? ls.reps : "0"}">
+        ${sided(s) ? `<div class="lr">${[["L", "repsL", "left"], ["R", "repsR", "right"]].map(([t, f, word]) => `<label><span aria-hidden="true">${t}</span><input id="${t === "L" ? "r" : "rr"}-${ex.id}-${j}" inputmode="numeric" enterkeyhint="${t === "L" ? "next" : "done"}" autocomplete="off" data-f="${f}" data-i="${i}" data-j="${j}" aria-label="${er ? "ER set" : "Set " + label} ${word} side reps" value="${s[f] ?? ""}" placeholder="${ls ? (sided(ls) ? (n(ls[f]) ?? "0") : ls.reps) : "0"}"></label>`).join("")}</div>`
+        : `<input id="r-${ex.id}-${j}" inputmode="numeric" enterkeyhint="done" autocomplete="off" data-f="reps" data-i="${i}" data-j="${j}" aria-label="${er ? "ER set" : "Set " + label} reps" value="${s.reps ?? ""}" placeholder="${ls ? repsOf(ls) : "0"}">`}
         <button class="icon-btn" data-action="del-set" data-i="${i}" data-j="${j}" aria-label="Remove ${er ? "ER set" : "set " + label}">${xIcon}</button>`;
     });
     h += `</div><div class="ex-actions"><button class="btn btn-ghost" data-action="add-set" data-i="${i}">+ Set</button>
@@ -532,16 +571,22 @@ function viewProgress() {
     }
     const maxN = Math.min(SERIES, Math.max(...rows.map(r => r.sets.length)));
     series = [];
-    for (let k = 0; k < maxN; k++) series.push({
-      label: (ui.stype === "er" ? "ER set " : "Set ") + (k + 1),
-      pts: rows.filter(r => r.sets[k]).map(r => ({ id: r.date, v: n(r.sets[k].reps) })) });
+    for (let k = 0; k < maxN; k++) {
+      const name = (ui.stype === "er" ? "ER set " : "Set ") + (k + 1), at = rows.filter(r => r.sets[k]);
+      const both = at.filter(r => !sided(r.sets[k])), one = at.filter(r => sided(r.sets[k]));
+      if (both.length) series.push({ label: name, c: k + 1, pts: both.map(r => ({ id: r.date, v: n(r.sets[k].reps) })) });
+      if (one.length) for (const [f, t, dash] of [["repsL", "L", false], ["repsR", "R", true]]) {
+        const pts = one.filter(r => n(r.sets[k][f]) != null).map(r => ({ id: r.date, v: n(r.sets[k][f]) }));
+        if (pts.length) series.push({ label: `${name} ${t}`, c: k + 1, dash, pts });
+      }
+    }
     unitLbl = "reps";
-    sub = `Reps completed in each ${ui.stype === "er" ? "ER " : ""}set, every workout${ui.stype === "reg" ? " at this weight" : ""}.`;
+    sub = `Reps completed in each ${ui.stype === "er" ? "ER " : ""}set, every workout${ui.stype === "reg" ? " at this weight" : ""}${series.some(s => s.dash) ? ". L is the solid line, R is dashed." : "."}`;
   }
 
   // one number per workout for the stats and PR marks: heaviest set, or most reps in a set
   const perDate = rows.map(r => ({ id: r.date, sets: r.sets,
-    v: Math.max(...(ui.ptab === "weight" ? r.sets.map(s => toDisp(s) ?? 0) : r.sets.map(s => n(s.reps)))) }));
+    v: Math.max(...(ui.ptab === "weight" ? r.sets.map(s => toDisp(s) ?? 0) : r.sets.map(repsOf))) }));
   const cur = perDate[perDate.length - 1].v, best = Math.max(...perDate.map(p => p.v)), first = perDate[0].v;
   const delta = cur - first, pct = first ? delta / first * 100 : 0;
   const byDate = Object.fromEntries(rows.map(r => [r.date, r.sets]));
@@ -559,7 +604,7 @@ function viewProgress() {
     <div class="stat"><div class="k">Since first</div><div class="v ${delta > 0 ? "up" : delta < 0 ? "down" : ""}">${perDate.length < 2 ? "–" : (delta > 0 ? "+" : "") + fw(delta)}<small>${perDate.length < 2 || !first ? "" : `${pct > 0 ? "+" : ""}${Math.round(pct)}%`}</small></div></div>
   </div>
   <div class="chart-card"><div class="ct"><b>${esc(title)}</b> · ${esc(sub)}</div>
-    ${series.length > 1 ? `<div class="legend">${series.map((s, i) => `<span><i style="background:var(--s${i + 1})"></i>${esc(s.label)}</span>`).join("")}</div>` : ""}
+    ${series.length > 1 ? `<div class="legend">${series.map((s, i) => `<span><i class="${s.dash ? "dash" : ""}" style="${s.dash ? `color:var(--s${s.c})` : `background:var(--s${s.c ?? i + 1})`}"></i>${esc(s.label)}</span>`).join("")}</div>` : ""}
     <div id="chart"></div>
     <div class="note" style="padding:2px 6px 8px">${perDate.length < 2 ? `Log this again to see a trend line. ` : ""}Tap a point to open that day's log.</div></div>
   <h2 class="label">Workouts · ${perDate.length} <span style="text-transform:none;letter-spacing:0;font-weight:500">(value = ${statName})</span></h2><div class="list hist">`;
@@ -609,11 +654,11 @@ function drawChart() {
   // other sets (Weight view): small grey dots behind the line
   for (const d of dots) s += `<circle cx="${X(d.id)}" cy="${Y(d.v)}" r="3" fill="var(--muted)" opacity=".45"/>`;
   series.forEach((ser, i) => {
-    const c = `var(--s${i + 1})`, xy = ser.pts.map(p => [X(p.id), Y(p.v)]);
+    const c = `var(--s${ser.c ?? i + 1})`, xy = ser.pts.map(p => [X(p.id), Y(p.v)]);
     if (xy.length > 1) {
       const line = xy.map((p, j) => (j ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
       if (series.length === 1) s += `<path d="${line} L${xy[xy.length - 1][0]} ${m.t + ih} L${xy[0][0]} ${m.t + ih} Z" fill="${c}" opacity=".12"/>`;
-      s += `<path d="${line}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      s += `<path d="${line}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${ser.dash ? ` stroke-dasharray="6 5"` : ""}/>`;
     }
     xy.forEach((p, j) => s += j === xy.length - 1
       ? `<circle cx="${p[0]}" cy="${p[1]}" r="5.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/>`
@@ -631,7 +676,7 @@ function drawChart() {
   const show = ev => {
     const { id, r } = nearest(ev), px = X(id);
     xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
-    const vs = series.map((ser, i) => { const p = ser.pts.find(p => p.id === id); return p ? `<span class="sw" style="background:var(--s${i + 1})"></span>${series.length > 1 ? esc(ser.label) + ": " : ""}<b class="num">${fw(p.v)}</b> ${esc(chart.unitLbl)}` : ""; }).filter(Boolean);
+    const vs = series.map((ser, i) => { const p = ser.pts.find(p => p.id === id); return p ? `<span class="sw" style="background:var(--s${ser.c ?? i + 1})"></span>${series.length > 1 ? esc(ser.label) + ": " : ""}<b class="num">${fw(p.v)}</b> ${esc(chart.unitLbl)}` : ""; }).filter(Boolean);
     tip.innerHTML = `${esc(shortDate(id))}<br>${vs.join("<br>")}<br><span class="num">${esc(chart.detail(id))}</span><br><span class="tip-go">Tap to open log ›</span>`;
     tip.hidden = false;
     const left = px * (r.width / W), half = tip.offsetWidth / 2;
@@ -680,8 +725,23 @@ function render() {
   else if (ui.view === "progress") app.innerHTML = viewProgress();
   else app.innerHTML = viewHome();
   $("#overlay").innerHTML = ui.picker ? viewPicker() : ui.notesFor ? viewNotes() : "";
+  document.documentElement.classList.toggle("sheet-open", !!(ui.picker || ui.notesFor));
+  fitSheet();
   if (ui.view === "progress") drawChart();
   if (ui.view === "day") document.querySelectorAll("textarea[data-note]").forEach(autosize);
+}
+// Keep an open panel exactly over the visible screen. On iPhone the keyboard shrinks the visible area and can
+// shift it; matching it keeps the search box at the top and the results above the keyboard.
+function fitSheet() {
+  const scrim = document.querySelector("#overlay .scrim"), vv = window.visualViewport;
+  if (!scrim || !vv) return;
+  scrim.style.top = vv.offsetTop + "px";
+  scrim.style.height = vv.height + "px";
+  scrim.style.bottom = "auto";
+}
+if (window.visualViewport) {
+  visualViewport.addEventListener("resize", fitSheet);
+  visualViewport.addEventListener("scroll", fitSheet);
 }
 function softRender() {
   const a = document.activeElement;
@@ -691,6 +751,7 @@ function softRender() {
 function renderPickList() {
   const tmp = document.createElement("div"); tmp.innerHTML = viewPicker();
   $("#pickList").innerHTML = tmp.querySelector("#pickList").innerHTML;
+  $("#pickList").scrollTop = 0;   // new search: show the best matches, not wherever the list was scrolled
 }
 
 /* ---------- actions ---------- */
@@ -701,11 +762,11 @@ function openDay(id) {
 function addExercise(name) {
   const d = days[ui.dayId]; if (!d || !name) return;
   const last = lastTime(name, ui.dayId);
-  const ex = { id: uid(), name: name.trim(), sets: [] };
+  const ex = { id: uid(), name: name.trim(), sets: [], side: lastSide(name, ui.dayId) };
   // start with one set, weight carried over from last time's first set (an ER set if last time was ER only)
   const lastReg = validSets(ofType(last?.sets, "reg")), lastEr = validSets(ofType(last?.sets, "er"));
-  if (!lastReg.length && lastEr.length) ex.sets.push({ type: "er", weight: n(lastEr[0].weight), unit: unitOf(lastEr[0]), reps: null });
-  else ex.sets.push({ weight: lastReg[0] ? n(lastReg[0].weight) : null, unit: lastReg[0] ? unitOf(lastReg[0]) : unit, reps: null });
+  if (!lastReg.length && lastEr.length) ex.sets.push(blankSet(ex, { type: "er", weight: n(lastEr[0].weight), unit: unitOf(lastEr[0]) }));
+  else ex.sets.push(blankSet(ex, { weight: lastReg[0] ? n(lastReg[0].weight) : null, unit: lastReg[0] ? unitOf(lastReg[0]) : unit }));
   d.exercises.push(ex); touch(ui.dayId);
   ui.picker = false; ui.q = ""; render();
   setTimeout(() => { const el = document.getElementById(`r-${ex.id}-0`) ; el && el.scrollIntoView({ block: "center", behavior: "smooth" }); }, 30);
@@ -722,15 +783,15 @@ document.addEventListener("click", async ev => {
     case "unit": unit = t.dataset.u; try { localStorage.setItem("liftlog.unit", unit); } catch (e) {} render(); break;
     case "open-day": ui.backTo = ui.view === "progress" ? "progress" : null; openDay(t.dataset.id); break;
     case "open-other": { const v = $("#otherDate").value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) openDay(v); else toast("Pick a date first."); break; }
-    case "picker": ui.picker = true; ui.q = ""; render(); break;
+    case "picker": ui.picker = true; ui.q = ""; render(); $("#exSearch")?.focus(); break;   // focus inside the tap so iOS opens the keyboard
     case "close-picker": ui.picker = false; render(); break;
     case "past-notes": ui.notesFor = t.dataset.name; render(); break;
     case "close-notes": ui.notesFor = null; render(); break;
     case "add-ex": addExercise(t.dataset.name); break;
     case "add-set": case "add-er": {
-      const type = a === "add-er" ? "er" : "reg", ex = d.exercises[+t.dataset.i], mine = ofType(ex.sets, type);
-      const prev = mine[mine.length - 1], ls = validSets(lastTime(ex.name, ui.dayId, type)?.sets)[mine.length];
-      const set = { weight: prev ? n(prev.weight) : ls ? n(ls.weight) : null, unit: prev ? unitOf(prev) : ls ? unitOf(ls) : unit, reps: null };
+      const type = a === "add-er" ? "er" : "reg", ex = d.exercises[+t.dataset.i], mine = ofType(ex.sets, type).filter(s => sided(s) === !!ex.side);
+      const prev = mine[mine.length - 1], ls = validSets(lastTime(ex.name, ui.dayId, type)?.sets).filter(s => sided(s) === !!ex.side)[mine.length];
+      const set = blankSet(ex, { weight: prev ? n(prev.weight) : ls ? n(ls.weight) : null, unit: prev ? unitOf(prev) : ls ? unitOf(ls) : unit });
       if (type === "er") set.type = "er";
       ex.sets.push(set);
       touch(ui.dayId); render();
@@ -745,9 +806,18 @@ document.addEventListener("click", async ev => {
     }
     case "cat": d.category = d.category === t.dataset.c ? null : t.dataset.c; touch(ui.dayId); render(); break;
     case "stype": ui.stype = t.dataset.t; render(); break;
+    case "side": {
+      // just switches which tab you're looking at; each tab keeps its own sets
+      const ex = d.exercises[+t.dataset.i]; ex.side = t.dataset.v === "1";
+      touch(ui.dayId); render(); break;
+    }
     case "copy-last": {
       const ex = d.exercises[+t.dataset.i], last = lastTime(ex.name, ui.dayId);
-      if (last) ex.sets = validSets(last.sets).map(s => typeOf(s) === "er" ? { type: "er", weight: n(s.weight), unit: unitOf(s), reps: n(s.reps) } : { weight: n(s.weight), unit: unitOf(s), reps: n(s.reps) });
+      if (last) {
+        ex.sets = validSets(last.sets).map(s => ({ ...(typeOf(s) === "er" ? { type: "er" } : {}), weight: n(s.weight), unit: unitOf(s),
+          ...(sided(s) ? { side: true, repsL: n(s.repsL), repsR: n(s.repsR) } : { reps: n(s.reps) }) }));
+        ex.side = ex.sets.some(sided);
+      }
       touch(ui.dayId); render(); break;
     }
     case "del-set": d.exercises[+t.dataset.i].sets.splice(+t.dataset.j, 1); touch(ui.dayId); render(); break;
@@ -789,7 +859,7 @@ document.addEventListener("input", ev => {
     const d = days[ui.dayId]; if (!d) return;
     const s = d.exercises[+el.dataset.i].sets[+el.dataset.j];
     const raw = el.value.replace(",", ".").trim();
-    s[el.dataset.f] = raw === "" || isNaN(raw) ? null : (el.dataset.f === "reps" ? Math.round(Number(raw)) : Number(raw));
+    s[el.dataset.f] = raw === "" || isNaN(raw) ? null : (el.dataset.f.startsWith("reps") ? Math.round(Number(raw)) : Number(raw));
     touch(ui.dayId);
   }
 });
@@ -815,7 +885,8 @@ document.addEventListener("change", async ev => {
   }
 });
 
-/* CSV columns: date, category, exercise, set, set_type, weight, unit, reps (category and set_type optional) */
+/* CSV columns: date, category, exercise, set, set_type, weight, unit, reps, notes, reps_left, reps_right
+   (all but date and exercise optional; a set with reps_left or reps_right is a single-side set) */
 function parseCsv(text) {
   const rows = []; let row = [], cell = "", q = false;
   for (let i = 0; i < text.length; i++) {
@@ -829,7 +900,7 @@ function parseCsv(text) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   const head = (rows.shift() || []).map(h => h.trim().toLowerCase());
   const col = name => head.indexOf(name);
-  const ci = { date: col("date"), cat: col("category"), ex: col("exercise"), set: col("set"), type: col("set_type"), w: col("weight"), u: col("unit"), r: col("reps"), note: col("notes") };
+  const ci = { date: col("date"), cat: col("category"), ex: col("exercise"), set: col("set"), type: col("set_type"), w: col("weight"), u: col("unit"), r: col("reps"), note: col("notes"), rl: col("reps_left"), rr: col("reps_right") };
   if (ci.date < 0 || ci.ex < 0) throw new Error("not a Lift Log CSV");
   const out = {};
   for (const r of rows) {
@@ -842,10 +913,11 @@ function parseCsv(text) {
     const noteCell = ci.note >= 0 ? (r[ci.note] || "").trim() : "";
     if (noteCell) ex.note = ex.note ? ex.note + "\n" + noteCell : noteCell;
     const cell = c => c >= 0 ? (r[c] || "").trim() : "";
-    if (!cell(ci.set) && !cell(ci.w) && !cell(ci.r)) continue;   // a notes-only row
+    if (!cell(ci.set) && !cell(ci.w) && !cell(ci.r) && !cell(ci.rl) && !cell(ci.rr)) continue;   // a notes-only row
     const u = ci.u >= 0 ? (r[ci.u] || "").trim().toLowerCase() : "";
     const set = { weight: n((r[ci.w] || "").trim()), unit: /^kgs?$/.test(u) ? "kg" : /^(lbs?|pounds?)$/.test(u) ? "lb" : unit, reps: n((r[ci.r] || "").trim()) };
     if (ci.type >= 0 && /^er$/i.test((r[ci.type] || "").trim())) set.type = "er";
+    if (cell(ci.rl) || cell(ci.rr)) { delete set.reps; set.side = true; set.repsL = n(cell(ci.rl)); set.repsR = n(cell(ci.rr)); ex.side = true; }
     ex.sets.push(set);
   }
   return out;
@@ -859,12 +931,12 @@ document.addEventListener("keydown", ev => {
 window.addEventListener("resize", () => { if (ui.view === "progress") drawChart(); });
 
 async function exportCsv() {
-  const rows = [["date","category","exercise","set","set_type","weight","unit","reps","notes"]];
+  const rows = [["date","category","exercise","set","set_type","weight","unit","reps","notes","reps_left","reps_right"]];
   for (const id of Object.keys(days).sort()) for (const e of days[id].exercises || []) {
     const note = (e.note || "").trim(), cat = days[id].category || "";
     // the exercise's note rides on its first set row (or a row of its own when there are no sets)
     if (!e.sets.length) { if (note) rows.push([id, cat, e.name, "", "", "", "", "", note]); continue; }
-    e.sets.forEach((s, j) => rows.push([id, cat, e.name, j + 1, TYPES[typeOf(s)], s.weight ?? "", unitOf(s), s.reps ?? "", j === 0 ? note : ""]));
+    e.sets.forEach((s, j) => rows.push([id, cat, e.name, j + 1, TYPES[typeOf(s)], s.weight ?? "", unitOf(s), sided(s) ? "" : s.reps ?? "", j === 0 ? note : "", sided(s) ? s.repsL ?? "" : "", sided(s) ? s.repsR ?? "" : ""]));
   }
   const csv = rows.map(r => r.map(v => /[",\n\r]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(",")).join("\n");
   const name = `lift-log-${todayId()}.csv`, file = new File([csv], name, { type: "text/csv" });
