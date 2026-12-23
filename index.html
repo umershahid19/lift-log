@@ -152,6 +152,22 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .lr label span{position:absolute;left:7px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:var(--accent);pointer-events:none}
 .sets .lr input{padding:0 4px 0 18px}
 .seg.sides{grid-template-columns:repeat(2,1fr)}
+/* tracking types: holds, distance, treadmill, machine level */
+.kind{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted)}
+.kind select{flex:1;min-width:0;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px;padding:0 8px}
+.entries{display:flex;flex-direction:column;gap:12px}
+.entry{display:grid;grid-template-columns:28px minmax(0,1fr) 36px;gap:8px;align-items:start}
+.entry .setno{padding-top:22px}
+.entry > .icon-btn{margin-top:20px}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.fld{display:flex;flex-direction:column;gap:3px;min-width:0}
+.fld > span{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.entry input{width:100%;min-width:0;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:0 8px;
+  font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;text-align:center}
+.entry input::placeholder{color:var(--muted);opacity:.55;font-weight:500}
+.entry .wbox input{border:0;border-radius:0;background:transparent;height:100%;flex:1;padding:0 2px 0 8px}
+.entry .ubtn{width:auto;padding:0 8px}
+.calc{height:44px;display:flex;align-items:center;font-size:17px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;white-space:nowrap}
 .seg.sides button{padding:6px 2px}
 .legend i.dash{background:none!important;border:2px dashed currentColor;border-radius:50%;width:10px;height:10px}
 .counter{display:grid;grid-template-columns:40px 1fr 40px;align-items:center;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);overflow:hidden;min-width:0}
@@ -241,11 +257,11 @@ const ui = { view: "home", dayId: null, ex: null, ptab: "weight", wsel: null, ba
 let unit = "lb";
 try { unit = localStorage.getItem("liftlog.unit") || "lb"; } catch (e) {}
 
-const APP_VERSION = 10;   // keep in step with VERSION in sw.js
+const APP_VERSION = 11;   // keep in step with VERSION in sw.js
 const STARTER = ["Back Squat","Bench Press","Deadlift","Overhead Press","Barbell Row","Pull-up","Chin-up","Romanian Deadlift",
   "Incline Dumbbell Press","Dumbbell Shoulder Press","Lat Pulldown","Seated Cable Row","Leg Press","Bulgarian Split Squat",
   "Hip Thrust","Leg Curl","Leg Extension","Calf Raise","Bicep Curl","Hammer Curl","Tricep Pushdown","Skull Crusher",
-  "Lateral Raise","Face Pull","Dip","Push-up","Front Squat","Plank"];
+  "Lateral Raise","Face Pull","Dip","Push-up","Front Squat","Plank","Dead Hang","Outdoor Run","Treadmill Run","Stair Climber"];
 
 /* ---------- utils ---------- */
 const $ = s => document.querySelector(s);
@@ -271,18 +287,70 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const sided = s => !!(s && s.side);
 const repsOf = s => sided(s) ? Math.max(n(s.repsL) || 0, n(s.repsR) || 0) : n(s.reps);   // its best side
 const repsTxt = s => sided(s) ? `${n(s.repsL) ?? "–"}L/${n(s.repsR) ?? "–"}R` : String(s.reps);
-const validSets = sets => (sets || []).filter(s => repsOf(s) > 0);
+/* ---------- tracking types ----------
+   lift sets have no k. Other entries carry k: "hold" {sec | side,secL,secR}, "dist"/"tread" {dist,dunit,sec,incline,hr},
+   "machine" {sec,count,cunit,level}. Times are stored in seconds. */
+const KINDS = { lift: "Weight × reps", hold: "Timed hold", dist: "Distance", tread: "Treadmill", machine: "Machine level" };
+const kindOf = s => s && KINDS[s.k] ? s.k : "lift";
+const exKind = ex => ex && KINDS[ex.kind] ? ex.kind : "lift";
+function guessKind(name) {
+  const t = key(name);
+  if (/treadmill/.test(t)) return "tread";
+  if (/stair|stepmill|step mill|stepper|climber|elliptical|arc trainer/.test(t)) return "machine";
+  if (/dead ?hang|\bhang\b|plank|wall sit|l-?sit|hollow (hold|body)|\bhold\b/.test(t)) return "hold";
+  if (!/farmer|lunge|carry/.test(t) && /\b(run|running|jog|jogging|walk|bike|biking|cycling|cycle|ride|rowing|rower|erg|swim|swimming|hike|hiking|sprints?)\b/.test(t)) return "dist";
+  return "lift";
+}
+// typed like a microwave timer: 45 → 0:45, 105 → 1:05, 2830 → 28:30, 10210 → 1:02:10
+const tDigits = v => String(v).replace(/\D/g, "").replace(/^0+/, "").slice(-6);
+const digitsLook = v => { const d = tDigits(v); if (!d) return ""; if (d.length <= 2) return "0:" + d.padStart(2, "0");
+  if (d.length <= 4) return d.slice(0, -2) + ":" + d.slice(-2); return d.slice(0, -4) + ":" + d.slice(-4, -2) + ":" + d.slice(-2); };
+const secOfDigits = v => { const d = tDigits(v); if (!d) return null; const q = d.padStart(6, "0"); return +q.slice(0, 2) * 3600 + +q.slice(2, 4) * 60 + +q.slice(4); };
+const fmtTime = v => { let s = n(v); if (s == null) return "–"; s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`; };
+const parseTime = v => { v = String(v || "").trim(); if (!v) return null; if (/^\d+(\.\d+)?$/.test(v)) return Number(v);
+  const p = v.split(":").map(Number); return p.some(isNaN) ? null : p.reduce((a, b) => a * 60 + b, 0); };
+const KM_PER_MI = 1.609344;
+const dunitOf = s => s && s.dunit === "km" ? "km" : "mi";
+const cunitOf = s => s && s.cunit === "steps" ? "steps" : "floors";
+const paceOf = s => n(s.sec) > 0 && n(s.dist) > 0 ? n(s.sec) / n(s.dist) : null;          // seconds per mi or km
+const rateOf = s => n(s.sec) > 0 && n(s.count) > 0 ? n(s.count) / (n(s.sec) / 60) : null;  // floors or steps per minute
+function entryValid(s) {
+  switch (kindOf(s)) {
+    case "hold": return sided(s) ? n(s.secL) > 0 || n(s.secR) > 0 : n(s.sec) > 0;
+    case "dist": case "tread": return n(s.dist) > 0 || n(s.sec) > 0;
+    case "machine": return n(s.sec) > 0 || n(s.count) > 0;
+    default: return repsOf(s) > 0;
+  }
+}
+function calcText(s) {
+  if (kindOf(s) === "machine") { const r = rateOf(s); return r ? `${r.toFixed(1)}/min` : "–"; }
+  const p = paceOf(s); return p ? `${fmtTime(p)} /${dunitOf(s)}` : "–";
+}
+function entryText(s) {
+  const k = kindOf(s);
+  if (k === "hold") return sided(s) ? `${fmtTime(s.secL)}L/${fmtTime(s.secR)}R` : fmtTime(s.sec);
+  if (k === "machine") return `${n(s.count) != null ? s.count + " " + cunitOf(s) : "–"} in ${fmtTime(s.sec)}${n(s.level) != null ? ` @ level ${fw(s.level)}` : ""}`;
+  const p = paceOf(s), extra = [p ? `${fmtTime(p)}/${dunitOf(s)}` : "", k === "tread" && n(s.incline) != null ? `${fw(s.incline)}% incline` : "", n(s.hr) ? `${s.hr} bpm` : ""].filter(Boolean);
+  return `${n(s.dist) != null ? fw(s.dist) + " " + dunitOf(s) : "–"} in ${fmtTime(s.sec)}${extra.length ? ` (${extra.join(", ")})` : ""}`;
+}
+const NOUN = { hold: ["hold", "holds"], dist: ["session", "sessions"], tread: ["session", "sessions"], machine: ["session", "sessions"] };
+const validSets = sets => (sets || []).filter(entryValid);
 /* each set carries its own unit ("lb" | "kg"); the header switch is the display unit for charts and stats */
 const LB_PER_KG = 2.20462;
 const unitOf = s => s && (s.unit === "kg" || s.unit === "lb") ? s.unit : unit;
 const toDisp = s => { const w = n(s.weight); if (w == null) return null; const u = unitOf(s); return u === unit ? w : u === "kg" ? w * LB_PER_KG : w / LB_PER_KG; };
-const setsText = sets => validSets(sets).map(s => n(s.weight) != null ? `${fw(s.weight)}${unitOf(s) !== unit ? " " + unitOf(s) : ""}×${repsTxt(s)}` : `${repsTxt(s)} reps`).join(" · ");
+const setsText = sets => validSets(sets).map(s => kindOf(s) !== "lift" ? entryText(s) : n(s.weight) != null ? `${fw(s.weight)}${unitOf(s) !== unit ? " " + unitOf(s) : ""}×${repsTxt(s)}` : `${repsTxt(s)} reps`).join(" · ");
 const typeOf = s => s && s.type === "er" ? "er" : "reg";
-const ofType = (sets, t) => (sets || []).filter(s => typeOf(s) === t);
+const ofType = (sets, t) => (sets || []).filter(s => kindOf(s) === "lift" && typeOf(s) === t);   // lift sets only
 const TYPES = { reg: "Regular", er: "ER" };
 const CATEGORIES = ["Push Day", "Pull Day", "Legs & Core Day", "Arm Day", "Cardio", "Other"];
-function summary(sets) {          // "3 sets · 150×8 · 150×8 · 155×6 · ER 100×22"
+function summary(sets) {          // "3 sets · 150×8 · 150×8 · 155×6 · ER 100×22"  or  "2 holds · 1:05 · 0:52"
   const r = validSets(ofType(sets, "reg")), e = validSets(ofType(sets, "er")), out = [];
+  for (const k of ["hold", "dist", "tread", "machine"]) {
+    const o = validSets(sets).filter(s => kindOf(s) === k);
+    if (o.length) out.push(`${o.length} ${NOUN[k][o.length === 1 ? 0 : 1]} · ${setsText(o)}`);
+  }
   if (r.length) out.push(`${r.length} set${r.length===1?"":"s"} · ${setsText(r)}`);
   if (e.length) out.push(`ER ${setsText(e)}`);
   return out.join(" · ");
@@ -316,6 +384,25 @@ function lastSide(name, beforeId) {
     if (ex) return !!(ex.side || (ex.sets || []).some(sided));
   }
   return false;
+}
+// the type an exercise was tracked as last time, else a guess from its name
+function lastKind(name, beforeId) {
+  const k = key(name);
+  for (const id of sortedIds()) {
+    if (beforeId && id >= beforeId) continue;
+    const ex = (days[id].exercises || []).find(e => key(e.name) === k);
+    if (ex) return exKind(ex);
+  }
+  return guessKind(name);
+}
+// a new hold / distance / machine entry; settings (unit, incline, level) carry over from today's last entry, else last time's
+function newEntry(ex) {
+  const k = exKind(ex), mine = ex.sets.filter(s => kindOf(s) === k), prev = mine[mine.length - 1];
+  const past = historyOf(ex.name, ui.dayId).map(h => validSets(h.sets).filter(s => kindOf(s) === k)).find(a => a.length) || [];
+  const src = prev || past[mine.length] || past[past.length - 1] || {};
+  if (k === "hold") return ex.side ? { k, side: true, secL: null, secR: null } : { k, sec: null };
+  if (k === "machine") return { k, sec: null, count: null, cunit: cunitOf(src), level: n(src.level) };
+  return { k, dist: null, dunit: dunitOf(src), sec: null, ...(k === "tread" ? { incline: n(src.incline) } : {}), hr: null };
 }
 const blankSet = (ex, extra) => ex.side ? { ...extra, side: true, repsL: null, repsR: null } : { ...extra, reps: null };
 
@@ -423,7 +510,10 @@ function viewHome() {
       const d = days[id], exs = d.exercises || [];
       const reg = exs.reduce((a, e) => a + validSets(ofType(e.sets, "reg")).length, 0);
       const er = exs.reduce((a, e) => a + validSets(ofType(e.sets, "er")).length, 0);
-      const counts = [reg ? `${reg} set${reg===1?"":"s"}` : "", er ? `${er} ER set${er===1?"":"s"}` : ""].filter(Boolean).join(" · ") || "No sets yet";
+      const hold = exs.reduce((a, e) => a + validSets(e.sets).filter(s => kindOf(s) === "hold").length, 0);
+      const ses = exs.reduce((a, e) => a + validSets(e.sets).filter(s => ["dist", "tread", "machine"].includes(kindOf(s))).length, 0);
+      const counts = [reg ? `${reg} set${reg===1?"":"s"}` : "", er ? `${er} ER set${er===1?"":"s"}` : "",
+        hold ? `${hold} hold${hold===1?"":"s"}` : "", ses ? `${ses} cardio session${ses===1?"":"s"}` : ""].filter(Boolean).join(" · ") || "Nothing logged yet";
       h += `<button class="row" data-action="open-day" data-id="${id}">
         <div class="date-chip"><div class="d num">${parseId(id).getDate()}</div><div class="m">${esc(fmt(id,{month:"short"}))}</div></div>
         <div class="main"><div class="t" ${d.category ? "" : `style="color:var(--muted)"`}>${esc(d.category || "No workout type")}</div>
@@ -451,18 +541,20 @@ function viewDay() {
     <div class="cats" role="group" aria-label="Workout type">${CATEGORIES.map(c => `<button data-action="cat" data-c="${esc(c)}" aria-pressed="${d.category === c}">${esc(c)}</button>`).join("")}</div>`;
   if (!d.exercises.length) h += `<div class="empty"><strong>No exercises yet</strong>Add your first exercise. You'll see what you lifted last time before you start.</div>`;
   d.exercises.forEach((ex, i) => {
+    if (exKind(ex) !== "lift") { h += otherCard(ex, i, id); return; }
     const last = lastTime(ex.name, id), pastCount = pastNotes(ex.name, id).length;
     const lastReg = validSets(ofType(last?.sets, "reg")), lastEr = validSets(ofType(last?.sets, "er"));
     h += `<section class="ex" data-ex="${i}">
       <div class="ex-h"><h3>${esc(ex.name)}</h3>
         <button class="icon-btn btn-danger ${ui.armed === "ex"+ex.id ? "armed" : ""}" data-action="del-ex" data-i="${i}" aria-label="${ui.armed === "ex"+ex.id ? "Tap again to remove" : "Remove exercise"}">${trashIcon}</button></div>
       ${ui.armed === "ex"+ex.id ? `<div class="note">Tap the red button again to remove ${esc(ex.name)} from this workout.</div>` : ""}
+      ${kindSelect(ex, i)}
       ${last ? `<div class="last"><span class="lt">Last time · ${esc(rel(last.date))}</span>${lastReg.length ? `<b class="num">${lastReg.length} set${lastReg.length===1?"":"s"}</b> · <span class="num">${esc(setsText(lastReg))}</span>` : ""}${lastEr.length ? `<span class="${lastReg.length ? "er-line" : ""}"><b>ER</b> · <span class="num">${esc(setsText(lastEr))}</span></span>` : ""}</div>`
              : `<div class="last first">First time logging this exercise.</div>`}
-      <div class="seg sides" role="group" aria-label="Sides">${[["0", "Both sides"], ["1", "Single side · L / R"]].map(([v, t]) => { const c = ex.sets.filter(s => sided(s) === (v === "1")).length; return `<button data-action="side" data-i="${i}" data-v="${v}" aria-pressed="${!!ex.side === (v === "1")}">${t}${c ? ` · ${c}` : ""}</button>`; }).join("")}</div>
+      <div class="seg sides" role="group" aria-label="Sides">${[["0", "Both sides"], ["1", "Single side · L / R"]].map(([v, t]) => { const c = ex.sets.filter(s => kindOf(s) === "lift" && sided(s) === (v === "1")).length; return `<button data-action="side" data-i="${i}" data-v="${v}" aria-pressed="${!!ex.side === (v === "1")}">${t}${c ? ` · ${c}` : ""}</button>`; }).join("")}</div>
       <div class="sets ${ex.side ? "sided" : ""}"><span class="hd">Set</span><span class="hd">Weight</span><span class="hd">${ex.side ? "Reps L · R" : "Reps"}</span><span></span>`;
     // the two tabs hold separate sets: show only this tab's, numbered on their own
-    const mode = !!ex.side, same = s => sided(s) === mode;
+    const mode = !!ex.side, same = s => kindOf(s) === "lift" && sided(s) === mode;
     const pReg = lastReg.filter(same), pEr = lastEr.filter(same);
     let ri = 0, ei = 0;
     ex.sets.forEach((s, j) => {
@@ -491,6 +583,57 @@ function viewDay() {
   return h;
 }
 
+const kindSelect = (ex, i) => `<label class="kind">Tracks<select data-kind="${i}" aria-label="What ${esc(ex.name)} tracks">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${exKind(ex) === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>`;
+/* one exercise card for holds, distance, treadmill and machine level */
+function otherCard(ex, i, id) {
+  const k = exKind(ex), sides = k === "hold", mode = sides && !!ex.side, armed = ui.armed === "ex" + ex.id;
+  const same = s => kindOf(s) === k && (!sides || sided(s) === mode);
+  const past = historyOf(ex.name, id).map(h => ({ date: h.date, sets: validSets(h.sets).filter(s => kindOf(s) === k) })).find(h => h.sets.length);
+  const prevSets = past ? past.sets.filter(s => !sides || sided(s) === mode) : [];
+  const pastCount = pastNotes(ex.name, id).length;
+  const inp = (s, f, j, mode, label, ph) => `<input id="${f}-${ex.id}-${j}" inputmode="${mode}" autocomplete="off" data-f="${f}" data-i="${i}" data-j="${j}" aria-label="${esc(label)}"
+      value="${f.startsWith("sec") ? (n(s[f]) == null ? "" : fmtTime(s[f])) : esc(s[f] ?? "")}" placeholder="${esc(ph)}">`;
+  const fld = (label, inner) => `<div class="fld"><span>${label}</span>${inner}</div>`;
+  let h = `<section class="ex" data-ex="${i}">
+    <div class="ex-h"><h3>${esc(ex.name)}</h3>
+      <button class="icon-btn btn-danger ${armed ? "armed" : ""}" data-action="del-ex" data-i="${i}" aria-label="${armed ? "Tap again to remove" : "Remove exercise"}">${trashIcon}</button></div>
+    ${armed ? `<div class="note">Tap the red button again to remove ${esc(ex.name)} from this workout.</div>` : ""}
+    ${kindSelect(ex, i)}
+    ${past ? `<div class="last"><span class="lt">Last time · ${esc(rel(past.date))}</span><span class="num">${esc(setsText(past.sets))}</span></div>`
+           : `<div class="last first">First time logging this as ${esc(KINDS[k].toLowerCase())}.</div>`}`;
+  if (sides) h += `<div class="seg sides" role="group" aria-label="Sides">${[["0", "Both arms"], ["1", "Single side · L / R"]].map(([v, t]) => { const c = ex.sets.filter(s => kindOf(s) === k && sided(s) === (v === "1")).length; return `<button data-action="side" data-i="${i}" data-v="${v}" aria-pressed="${mode === (v === "1")}">${t}${c ? ` · ${c}` : ""}</button>`; }).join("")}</div>`;
+  h += `<div class="entries">`;
+  let c = 0;
+  ex.sets.forEach((s, j) => {
+    if (!same(s)) return;
+    const ls = prevSets[c] || {}, no = ++c, lab = `${k === "hold" ? "Hold" : "Entry"} ${no}`;
+    let f = "";
+    if (k === "hold") f = sided(s)
+      ? fld("Left", inp(s, "secL", j, "numeric", lab + " left time", n(ls.secL) != null ? fmtTime(ls.secL) : "m:ss")) + fld("Right", inp(s, "secR", j, "numeric", lab + " right time", n(ls.secR) != null ? fmtTime(ls.secR) : "m:ss"))
+      : fld("Time", inp(s, "sec", j, "numeric", lab + " time", n(ls.sec) != null ? fmtTime(ls.sec) : "m:ss"));
+    else if (k === "machine") f = fld("Time", inp(s, "sec", j, "numeric", lab + " time", n(ls.sec) != null ? fmtTime(ls.sec) : "m:ss"))
+      + fld(cunitOf(s), `<div class="wbox">${inp(s, "count", j, "numeric", lab + " " + cunitOf(s), n(ls.count) != null ? ls.count : "0")}<button class="ubtn" data-action="set-cunit" data-i="${i}" data-j="${j}" aria-label="Count ${cunitOf(s) === "floors" ? "steps" : "floors"} instead">⇄</button></div>`)
+      + fld("Level", inp(s, "level", j, "decimal", lab + " level", n(ls.level) != null ? fw(ls.level) : "–"))
+      + fld(`${cunitOf(s)} / min`, `<div class="calc" id="calc-${ex.id}-${j}">${calcText(s)}</div>`);
+    else f = fld("Distance", `<div class="wbox">${inp(s, "dist", j, "decimal", lab + " distance in " + (dunitOf(s) === "km" ? "kilometres" : "miles"), n(ls.dist) != null ? fw(ls.dist) : "0")}<button class="ubtn" data-action="set-dunit" data-i="${i}" data-j="${j}" aria-label="Switch to ${dunitOf(s) === "mi" ? "kilometres" : "miles"}">${dunitOf(s)}</button></div>`)
+      + fld("Time", inp(s, "sec", j, "numeric", lab + " time", n(ls.sec) != null ? fmtTime(ls.sec) : "m:ss"))
+      + (k === "tread" ? fld("Incline %", inp(s, "incline", j, "decimal", lab + " incline percent", n(ls.incline) != null ? fw(ls.incline) : "0")) : "")
+      + fld("Avg HR", inp(s, "hr", j, "numeric", lab + " average heart rate", n(ls.hr) != null ? ls.hr : "bpm"))
+      + fld("Pace", `<div class="calc" id="calc-${ex.id}-${j}">${calcText(s)}</div>`);
+    h += `<div class="entry"><span class="setno">${no}</span><div class="fields">${f}</div>
+      <button class="icon-btn" data-action="del-set" data-i="${i}" data-j="${j}" aria-label="Remove ${lab}">${xIcon}</button></div>`;
+  });
+  h += `</div><div class="ex-actions"><button class="btn btn-ghost" data-action="add-entry" data-i="${i}">+ ${k === "hold" ? "Hold" : "Entry"}</button>
+    ${past && !ex.sets.some(s => same(s) && entryValid(s)) ? `<button class="btn btn-ghost" data-action="copy-last" data-i="${i}">Use last time's</button>` : ""}
+    <button class="btn btn-ghost" data-action="chart-ex" data-name="${esc(ex.name)}">View progress</button></div>
+    <div class="notes">
+      <div class="notes-h"><label class="hd" for="n-${ex.id}">Notes</label>
+        ${pastCount ? `<button class="linkbtn" data-action="past-notes" data-name="${esc(ex.name)}">Past notes · ${pastCount}</button>` : ""}</div>
+      <textarea id="n-${ex.id}" data-note="${i}" rows="2" placeholder="How it felt, conditions, what to change next time">${esc(ex.note || "")}</textarea>
+    </div></section>`;
+  return h;
+}
+
 function viewPicker() {
   const q = key(ui.q);
   const known = allExercises(), knownKeys = new Set(known.map(e => key(e.name)));
@@ -511,7 +654,7 @@ function viewPicker() {
     list += `</div>`;
   }
   if (starters.length) {
-    list += `<h3 class="label">Common lifts</h3><div class="list">`;
+    list += `<h3 class="label">Common exercises</h3><div class="list">`;
     for (const s of starters) list += `<button class="row pick" data-action="add-ex" data-name="${esc(s)}"><div class="main"><div class="t">${esc(s)}</div><div class="s">Not logged yet</div></div><span class="chev">+</span></button>`;
     list += `</div>`;
   }
@@ -536,6 +679,10 @@ function viewProgress() {
   const exs = allExercises();
   if (!exs.length) return st + `<div class="empty"><strong>No progress to chart yet</strong>Log an exercise with at least one set and its trend appears here. Two or more workouts draw a line.</div>`;
   if (!ui.ex || !exs.some(e => key(e.name) === key(ui.ex))) ui.ex = exs[0].name;
+  // chart the type this exercise is tracked as now; fall back to a type that has data
+  const logged = [...new Set(historyOf(ui.ex).flatMap(h => validSets(h.sets).map(kindOf)))];
+  const exk = logged.includes(lastKind(ui.ex)) ? lastKind(ui.ex) : logged[0];
+  if (exk !== "lift") return st + progressOther(exs, exk);
   const has = { reg: historyOf(ui.ex, null, "reg").length, er: historyOf(ui.ex, null, "er").length };
   if (!has[ui.stype]) ui.stype = has.reg ? "reg" : "er";
   if (!PTABS[ui.stype][ui.ptab]) ui.ptab = "weight";
@@ -618,6 +765,88 @@ function viewProgress() {
   return st + h;
 }
 
+function progressOther(exs, k) {
+  const isDist = k === "dist" || k === "tread";
+  let rows = historyOf(ui.ex).slice().reverse()
+    .map(h => ({ date: h.date, sets: validSets(h.sets).filter(s => kindOf(s) === k) })).filter(r => r.sets.length);
+  const lastSet = rows[rows.length - 1].sets[rows[rows.length - 1].sets.length - 1];
+  const du = dunitOf(lastSet);
+  const toDu = s => n(s.dist) == null ? null : dunitOf(s) === du ? n(s.dist) : du === "km" ? n(s.dist) * KM_PER_MI : n(s.dist) / KM_PER_MI;
+  let cu = null, chips = "";
+  if (k === "machine") {
+    const units = [...new Set(rows.flatMap(r => r.sets.map(cunitOf)))];
+    if (!units.includes(ui.cu)) ui.cu = cunitOf(lastSet);
+    cu = ui.cu;
+    if (units.length > 1) chips = `<div class="wchips" role="group" aria-label="Count">${units.map(u => `<button data-action="cusel" data-u="${u}" aria-pressed="${u === cu}">${u}</button>`).join("")}</div>`;
+    rows = rows.map(r => ({ date: r.date, sets: r.sets.filter(s => cunitOf(s) === cu) })).filter(r => r.sets.length);
+  }
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const TABS = k === "hold" ? { best: "Longest hold", each: "Each hold" }
+    : isDist ? { pace: "Pace", dist: "Distance", time: "Time" } : { rate: `${cap(cu)} / min`, count: cap(cu), time: "Time" };
+  if (!TABS[ui.otab]) ui.otab = Object.keys(TABS)[0];
+  const tab = ui.otab, sum = a => a.reduce((x, y) => x + y, 0);
+  const per = f => rows.map(r => ({ id: r.date, sets: r.sets, v: f(r.sets) })).filter(p => p.v != null && isFinite(p.v) && p.v > 0);
+  const holdBest = ss => Math.max(...ss.map(s => sided(s) ? Math.max(n(s.secL) || 0, n(s.secR) || 0) : n(s.sec) || 0));
+  let series = [], dots = [], fmtV = fw, unitLbl = "", sub = "", lowerBetter = false, perDate;
+  if (k === "hold") {
+    perDate = per(holdBest); fmtV = fmtTime;
+    if (tab === "best") {
+      rows.forEach(r => r.sets.forEach(s => { for (const v of sided(s) ? [s.secL, s.secR] : [s.sec]) if (n(v) > 0) dots.push({ id: r.date, v: n(v) }); }));
+      sub = "Your longest hold each workout. Small grey dots are your other holds.";
+    } else {
+      const maxN = Math.min(SERIES, Math.max(...rows.map(r => r.sets.length)));
+      for (let i = 0; i < maxN; i++) {
+        const at = rows.filter(r => r.sets[i]), both = at.filter(r => !sided(r.sets[i])), one = at.filter(r => sided(r.sets[i]));
+        if (both.length) series.push({ label: `Hold ${i + 1}`, c: i + 1, pts: both.filter(r => n(r.sets[i].sec) > 0).map(r => ({ id: r.date, v: n(r.sets[i].sec) })) });
+        for (const [f, t, dash] of [["secL", "L", false], ["secR", "R", true]]) {
+          const pts = one.filter(r => n(r.sets[i][f]) > 0).map(r => ({ id: r.date, v: n(r.sets[i][f]) }));
+          if (pts.length) series.push({ label: `Hold ${i + 1} ${t}`, c: i + 1, dash, pts });
+        }
+      }
+      sub = `How long you held on each time, every workout${series.some(s => s.dash) ? ". L is the solid line, R is dashed." : "."}`;
+    }
+  } else if (tab === "pace") {
+    const pace = s => { const dd = toDu(s); return n(s.sec) > 0 && dd > 0 ? n(s.sec) / dd : null; };
+    perDate = per(ss => { const p = ss.map(pace).filter(v => v != null); return p.length ? Math.min(...p) : null; });
+    fmtV = fmtTime; unitLbl = "/" + du; lowerBetter = true;
+    sub = `Fastest pace each workout, in minutes per ${du === "km" ? "kilometre" : "mile"}. Lower is faster.`;
+  } else if (tab === "dist") { perDate = per(ss => sum(ss.map(toDu).filter(v => v != null))); unitLbl = du; sub = "Total distance each workout."; }
+  else if (tab === "time") { perDate = per(ss => sum(ss.map(s => n(s.sec) || 0))); fmtV = fmtTime; sub = "Total time each workout."; }
+  else if (tab === "rate") {
+    perDate = per(ss => { const r = ss.map(rateOf).filter(v => v != null); return r.length ? Math.max(...r) : null; });
+    fmtV = v => (Math.round(v * 10) / 10).toFixed(1); unitLbl = `${cu}/min`;
+    sub = `Best ${cu} per minute each workout. Tap a point to see the level you used.`;
+  } else { perDate = per(ss => sum(ss.map(s => n(s.count) || 0))); unitLbl = cu; sub = `Total ${cu} each workout.`; }
+  if (!series.length) series = [{ label: TABS[tab], pts: perDate.map(p => ({ id: p.id, v: p.v })) }];
+  const byDate = Object.fromEntries(rows.map(r => [r.date, r.sets]));
+  const nTabs = Object.keys(TABS).length;
+  let h = `<div class="ctrl">
+    <select class="select" id="exPick" aria-label="Exercise">${exs.map(e => `<option value="${esc(e.name)}" ${key(e.name) === key(ui.ex) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select>
+    <div class="seg ptabs" role="tablist" aria-label="Chart" style="grid-template-columns:repeat(${nTabs},1fr)">${Object.entries(TABS).map(([t, v]) => `<button role="tab" data-action="otab" data-p="${t}" aria-pressed="${t === tab}" aria-selected="${t === tab}">${esc(v)}</button>`).join("")}</div>
+    ${chips}</div>`;
+  if (!perDate.length) { chart = null; return h + `<div class="empty"><strong>Nothing to chart here yet</strong>Log ${isDist ? "a distance and a time" : k === "machine" ? `a time and ${cu}` : "a hold time"} to see this chart.</div>`; }
+  chart = { series, dots, unitLbl, fmtV, aria: `${ui.ex} ${TABS[tab]} over time`, detail: id => setsText(byDate[id] || []) };
+  const vals = perDate.map(p => p.v), cur = vals[vals.length - 1], first = vals[0];
+  const best = lowerBetter ? Math.min(...vals) : Math.max(...vals), delta = cur - first, pct = first ? delta / first * 100 : 0;
+  const better = lowerBetter ? delta < 0 : delta > 0, worse = lowerBetter ? delta > 0 : delta < 0;
+  const show = v => fmtV(v), small = unitLbl ? `<small>${esc(unitLbl)}</small>` : "";
+  h += `<div class="stats">
+    <div class="stat"><div class="k">Latest</div><div class="v">${show(cur)}${small}</div></div>
+    <div class="stat"><div class="k">Best</div><div class="v">${show(best)}${small}</div></div>
+    <div class="stat"><div class="k">Since first</div><div class="v ${better ? "up" : worse ? "down" : ""}">${perDate.length < 2 ? "–" : (delta > 0 ? "+" : delta < 0 ? "−" : "") + show(Math.abs(delta))}<small>${perDate.length < 2 || !first ? "" : `${pct > 0 ? "+" : ""}${Math.round(pct)}%`}</small></div></div>
+  </div>
+  <div class="chart-card"><div class="ct"><b>${esc(TABS[tab])}</b> · ${esc(sub)}</div>
+    ${series.length > 1 ? `<div class="legend">${series.map((s, i) => `<span><i class="${s.dash ? "dash" : ""}" style="${s.dash ? `color:var(--s${s.c})` : `background:var(--s${s.c ?? i + 1})`}"></i>${esc(s.label)}</span>`).join("")}</div>` : ""}
+    <div id="chart"></div>
+    <div class="note" style="padding:2px 6px 8px">${perDate.length < 2 ? "Log this again to see a trend line. " : ""}Tap a point to open that day's log.</div></div>
+  <h2 class="label">Workouts · ${perDate.length}</h2><div class="list hist">`;
+  let run = null; const prs = new Set();
+  perDate.forEach(p => { if (run === null || (lowerBetter ? p.v < run : p.v > run)) { if (run !== null) prs.add(p.id); run = p.v; } });
+  for (const p of perDate.slice().reverse()) h += `<button class="row" data-action="open-day" data-id="${p.id}"><div class="main"><div class="t">${esc(shortDate(p.id))}${prs.has(p.id) ? `<span class="pr">PR</span>` : ""}</div>
+      <div class="s num">${esc(setsText(p.sets))}</div></div><div class="val">${esc(show(p.v))}</div></button>`;
+  return h + `</div>`;
+}
+
 /* ---------- chart ---------- */
 function niceTicks(lo, hi, count) {
   if (lo === hi) { const pad = Math.max(1, Math.abs(lo) * 0.1); lo -= pad; hi += pad; }
@@ -643,7 +872,7 @@ function drawChart() {
   const font = `font-size="11" fill="var(--muted)" font-family="Inter,system-ui"`;
   let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(chart.aria)}">`;
   for (const t of ticks) s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--grid)" stroke-width="1"/>
-    <text x="${m.l - 8}" y="${Y(t) + 4}" text-anchor="end" ${font}>${fw(t)}</text>`;
+    <text x="${m.l - 8}" y="${Y(t) + 4}" text-anchor="end" ${font}>${(chart.fmtV || fw)(t)}</text>`;
   const nx = Math.min(4, dates.length), seen = new Set();
   for (let k = 0; k < nx; k++) {
     const idx = nx === 1 ? 0 : Math.round(k * (dates.length - 1) / (nx - 1)); if (seen.has(idx)) continue; seen.add(idx);
@@ -676,7 +905,7 @@ function drawChart() {
   const show = ev => {
     const { id, r } = nearest(ev), px = X(id);
     xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
-    const vs = series.map((ser, i) => { const p = ser.pts.find(p => p.id === id); return p ? `<span class="sw" style="background:var(--s${ser.c ?? i + 1})"></span>${series.length > 1 ? esc(ser.label) + ": " : ""}<b class="num">${fw(p.v)}</b> ${esc(chart.unitLbl)}` : ""; }).filter(Boolean);
+    const vs = series.map((ser, i) => { const p = ser.pts.find(p => p.id === id); return p ? `<span class="sw" style="background:var(--s${ser.c ?? i + 1})"></span>${series.length > 1 ? esc(ser.label) + ": " : ""}<b class="num">${(chart.fmtV || fw)(p.v)}</b> ${esc(chart.unitLbl)}` : ""; }).filter(Boolean);
     tip.innerHTML = `${esc(shortDate(id))}<br>${vs.join("<br>")}<br><span class="num">${esc(chart.detail(id))}</span><br><span class="tip-go">Tap to open log ›</span>`;
     tip.hidden = false;
     const left = px * (r.width / W), half = tip.offsetWidth / 2;
@@ -762,7 +991,13 @@ function openDay(id) {
 function addExercise(name) {
   const d = days[ui.dayId]; if (!d || !name) return;
   const last = lastTime(name, ui.dayId);
-  const ex = { id: uid(), name: name.trim(), sets: [], side: lastSide(name, ui.dayId) };
+  const ex = { id: uid(), name: name.trim(), sets: [], side: lastSide(name, ui.dayId), kind: lastKind(name, ui.dayId) };
+  if (ex.kind !== "lift") {
+    ex.sets.push(newEntry(ex)); d.exercises.push(ex); touch(ui.dayId);
+    ui.picker = false; ui.q = ""; render();
+    setTimeout(() => document.querySelector(`[data-f][id$="-${ex.id}-0"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 30);
+    return;
+  }
   // start with one set, weight carried over from last time's first set (an ER set if last time was ER only)
   const lastReg = validSets(ofType(last?.sets, "reg")), lastEr = validSets(ofType(last?.sets, "er"));
   if (!lastReg.length && lastEr.length) ex.sets.push(blankSet(ex, { type: "er", weight: n(lastEr[0].weight), unit: unitOf(lastEr[0]) }));
@@ -812,14 +1047,30 @@ document.addEventListener("click", async ev => {
       touch(ui.dayId); render(); break;
     }
     case "copy-last": {
-      const ex = d.exercises[+t.dataset.i], last = lastTime(ex.name, ui.dayId);
+      // replaces this tracking type's entries with last time's; other types' entries stay
+      const ex = d.exercises[+t.dataset.i], k = exKind(ex);
+      const last = historyOf(ex.name, ui.dayId).map(h => validSets(h.sets).filter(s => kindOf(s) === k)).find(a => a.length);
       if (last) {
-        ex.sets = validSets(last.sets).map(s => ({ ...(typeOf(s) === "er" ? { type: "er" } : {}), weight: n(s.weight), unit: unitOf(s),
-          ...(sided(s) ? { side: true, repsL: n(s.repsL), repsR: n(s.repsR) } : { reps: n(s.reps) }) }));
-        ex.side = ex.sets.some(sided);
+        ex.sets = ex.sets.filter(s => kindOf(s) !== k).concat(last.map(s => {
+          const c = JSON.parse(JSON.stringify(s)); if (k === "lift") c.unit = unitOf(s); return c; }));
+        ex.side = last.some(sided);
       }
       touch(ui.dayId); render(); break;
     }
+    case "add-entry": {
+      const ex = d.exercises[+t.dataset.i]; ex.sets.push(newEntry(ex));
+      touch(ui.dayId); render();
+      document.querySelector(`.entry:last-child input`) && [...document.querySelectorAll(`[data-i="${t.dataset.i}"][data-j="${ex.sets.length - 1}"]`)].find(e => e.tagName === "INPUT")?.focus();
+      break;
+    }
+    case "set-dunit": case "set-cunit": {
+      // relabels the entry (it doesn't convert the number you typed)
+      const s = d.exercises[+t.dataset.i].sets[+t.dataset.j];
+      if (a === "set-dunit") s.dunit = dunitOf(s) === "mi" ? "km" : "mi"; else s.cunit = cunitOf(s) === "floors" ? "steps" : "floors";
+      touch(ui.dayId); render(); break;
+    }
+    case "otab": ui.otab = t.dataset.p; render(); break;
+    case "cusel": ui.cu = t.dataset.u; render(); break;
     case "del-set": d.exercises[+t.dataset.i].sets.splice(+t.dataset.j, 1); touch(ui.dayId); render(); break;
     case "del-ex": {
       const ex = d.exercises[+t.dataset.i];
@@ -857,15 +1108,29 @@ document.addEventListener("input", ev => {
   }
   if (el.dataset.f && ui.view === "day") {
     const d = days[ui.dayId]; if (!d) return;
-    const s = d.exercises[+el.dataset.i].sets[+el.dataset.j];
-    const raw = el.value.replace(",", ".").trim();
-    s[el.dataset.f] = raw === "" || isNaN(raw) ? null : (el.dataset.f.startsWith("reps") ? Math.round(Number(raw)) : Number(raw));
+    const f = el.dataset.f, ex = d.exercises[+el.dataset.i], s = ex.sets[+el.dataset.j];
+    if (f.startsWith("sec")) { el.value = digitsLook(el.value); s[f] = secOfDigits(el.value); }
+    else {
+      const raw = el.value.replace(",", ".").trim();
+      s[f] = raw === "" || isNaN(raw) ? null : (/^(reps|hr$|count$)/.test(f) ? Math.round(Number(raw)) : Number(raw));
+    }
+    const calc = document.getElementById(`calc-${ex.id}-${el.dataset.j}`); if (calc) calc.textContent = calcText(s);
     touch(ui.dayId);
   }
 });
 document.addEventListener("change", async ev => {
   const el = ev.target;
   if (el.id === "exPick") { ui.ex = el.value; render(); }
+  if (el.dataset.kind !== undefined && ui.view === "day") {
+    // switching type shows that type's entries; entries of other types are kept
+    const d = days[ui.dayId], ex = d && d.exercises[+el.dataset.kind]; if (!ex) return;
+    ex.kind = el.value;
+    const k = exKind(ex);
+    if (k !== "lift" && k !== "hold") ex.side = false;
+    if (!ex.sets.some(s => kindOf(s) === k && (k !== "lift" && k !== "hold" || sided(s) === !!ex.side)))
+      ex.sets.push(k === "lift" ? blankSet(ex, { weight: null, unit }) : newEntry(ex));
+    touch(ui.dayId); render();
+  }
   if (el.id === "moveDate") {
     const from = ui.dayId, to = el.value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || to === from) return;
@@ -900,7 +1165,9 @@ function parseCsv(text) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   const head = (rows.shift() || []).map(h => h.trim().toLowerCase());
   const col = name => head.indexOf(name);
-  const ci = { date: col("date"), cat: col("category"), ex: col("exercise"), set: col("set"), type: col("set_type"), w: col("weight"), u: col("unit"), r: col("reps"), note: col("notes"), rl: col("reps_left"), rr: col("reps_right") };
+  const ci = { date: col("date"), cat: col("category"), ex: col("exercise"), set: col("set"), type: col("set_type"), w: col("weight"), u: col("unit"), r: col("reps"), note: col("notes"), rl: col("reps_left"), rr: col("reps_right"),
+    kind: col("tracks"), time: col("time"), tl: col("time_left"), tr: col("time_right"), dist: col("distance"), du: col("distance_unit"),
+    inc: col("incline"), hr: col("avg_hr"), cnt: col("count"), cu: col("count_unit"), lvl: col("level") };
   if (ci.date < 0 || ci.ex < 0) throw new Error("not a Lift Log CSV");
   const out = {};
   for (const r of rows) {
@@ -913,7 +1180,15 @@ function parseCsv(text) {
     const noteCell = ci.note >= 0 ? (r[ci.note] || "").trim() : "";
     if (noteCell) ex.note = ex.note ? ex.note + "\n" + noteCell : noteCell;
     const cell = c => c >= 0 ? (r[c] || "").trim() : "";
-    if (!cell(ci.set) && !cell(ci.w) && !cell(ci.r) && !cell(ci.rl) && !cell(ci.rr)) continue;   // a notes-only row
+    if (!cell(ci.set) && !cell(ci.w) && !cell(ci.r) && !cell(ci.rl) && !cell(ci.rr) && !cell(ci.time) && !cell(ci.dist) && !cell(ci.cnt)) continue;   // a notes-only row
+    const kk = cell(ci.kind).toLowerCase();
+    if (KINDS[kk] && kk !== "lift") {      // a hold / distance / treadmill / machine row
+      const e = { k: kk };
+      if (kk === "hold") { if (cell(ci.tl) || cell(ci.tr)) { e.side = true; e.secL = parseTime(cell(ci.tl)); e.secR = parseTime(cell(ci.tr)); ex.side = true; } else e.sec = parseTime(cell(ci.time)); }
+      else if (kk === "machine") Object.assign(e, { sec: parseTime(cell(ci.time)), count: n(cell(ci.cnt)), cunit: /^step/i.test(cell(ci.cu)) ? "steps" : "floors", level: n(cell(ci.lvl)) });
+      else Object.assign(e, { dist: n(cell(ci.dist)), dunit: /^km/i.test(cell(ci.du)) ? "km" : "mi", sec: parseTime(cell(ci.time)), ...(kk === "tread" ? { incline: n(cell(ci.inc)) } : {}), hr: n(cell(ci.hr)) });
+      ex.kind = kk; ex.sets.push(e); continue;
+    }
     const u = ci.u >= 0 ? (r[ci.u] || "").trim().toLowerCase() : "";
     const set = { weight: n((r[ci.w] || "").trim()), unit: /^kgs?$/.test(u) ? "kg" : /^(lbs?|pounds?)$/.test(u) ? "lb" : unit, reps: n((r[ci.r] || "").trim()) };
     if (ci.type >= 0 && /^er$/i.test((r[ci.type] || "").trim())) set.type = "er";
@@ -930,13 +1205,22 @@ document.addEventListener("keydown", ev => {
 });
 window.addEventListener("resize", () => { if (ui.view === "progress") drawChart(); });
 
+function csvRow(id, cat, e, s, j, note) {
+  const k = kindOf(s), lift = k === "lift", v = x => x ?? "", t = x => n(x) == null ? "" : fmtTime(x), sd = sided(s);
+  return [id, cat, e.name, j + 1, lift ? TYPES[typeOf(s)] : "", lift ? v(s.weight) : "", lift ? unitOf(s) : "", lift && !sd ? v(s.reps) : "", j === 0 ? note : "",
+    lift && sd ? v(s.repsL) : "", lift && sd ? v(s.repsR) : "",
+    lift ? "" : k, !lift && !sd ? t(s.sec) : "", !lift && sd ? t(s.secL) : "", !lift && sd ? t(s.secR) : "",
+    k === "dist" || k === "tread" ? v(s.dist) : "", k === "dist" || k === "tread" ? dunitOf(s) : "", k === "tread" ? v(s.incline) : "",
+    k === "dist" || k === "tread" ? v(s.hr) : "", k === "machine" ? v(s.count) : "", k === "machine" ? cunitOf(s) : "", k === "machine" ? v(s.level) : ""];
+}
 async function exportCsv() {
-  const rows = [["date","category","exercise","set","set_type","weight","unit","reps","notes","reps_left","reps_right"]];
+  const rows = [["date","category","exercise","set","set_type","weight","unit","reps","notes","reps_left","reps_right",
+    "tracks","time","time_left","time_right","distance","distance_unit","incline","avg_hr","count","count_unit","level"]];
   for (const id of Object.keys(days).sort()) for (const e of days[id].exercises || []) {
     const note = (e.note || "").trim(), cat = days[id].category || "";
     // the exercise's note rides on its first set row (or a row of its own when there are no sets)
     if (!e.sets.length) { if (note) rows.push([id, cat, e.name, "", "", "", "", "", note]); continue; }
-    e.sets.forEach((s, j) => rows.push([id, cat, e.name, j + 1, TYPES[typeOf(s)], s.weight ?? "", unitOf(s), sided(s) ? "" : s.reps ?? "", j === 0 ? note : "", sided(s) ? s.repsL ?? "" : "", sided(s) ? s.repsR ?? "" : ""]));
+    e.sets.forEach((s, j) => rows.push(csvRow(id, cat, e, s, j, note)));
   }
   const csv = rows.map(r => r.map(v => /[",\n\r]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(",")).join("\n");
   const name = `lift-log-${todayId()}.csv`, file = new File([csv], name, { type: "text/csv" });
